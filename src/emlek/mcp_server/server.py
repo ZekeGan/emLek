@@ -158,6 +158,10 @@ _TAG_PAIR = (
     "查詢詞對應到標籤「{a}」「{b}」；要找同時屬於兩者的記錄，"
     "改用 tags 並 match=all，內文不一定含這些詞。"
 )
+_WORDS_AND_TAGS = (
+    "詞與 tags 須同時成立，而內文常不含標籤名稱（如只寫「朋友」）；"
+    "只用 tags（多個加 match=all）再查一次，仍沒有才說沒找到。"
+)
 _UNDATED_RETRY = (
     "有 {n} 筆沒有事件日期未列入；問某天做了或記了什麼，改用 date_field=created_at 再查，"
     "仍沒有才說沒找到。"
@@ -166,7 +170,9 @@ _WITHHELD_REPLY = "回覆：命中的都已失效不可用，只說找不到可�
 _READONLY_REPLY = "唯讀：不提保存或寫入。"
 
 
-def _reply_hints(result: dict[str, Any], *, read_only: bool) -> dict[str, Any]:
+def _reply_hints(
+    result: dict[str, Any], *, read_only: bool, words_and_tags: bool = False
+) -> dict[str, Any]:
     """Give the closing line the model should use where answers kept drifting (W07).
 
     An empty page that left out undated notes is not a final "not found": a day question then
@@ -193,6 +199,8 @@ def _reply_hints(result: dict[str, Any], *, read_only: bool) -> dict[str, Any]:
         return result
     if result.get("total") == 0 and result.get("undated"):
         extra = [_UNDATED_RETRY.format(n=result["undated"])]
+    elif result.get("total") == 0 and words_and_tags:
+        extra = [_WORDS_AND_TAGS]  # W04 Q78: words AND tags excluded each other, not "no notes"
     elif result.get("total") == 0:
         extra = [_EMPTY_REPLY]
     elif result.get("returned_count") and not result.get("content_count"):
@@ -414,6 +422,7 @@ def build_server(data_dir: Path, *, read_only: bool) -> MCPServer:
                     timezone=config.timezone,
                 ),
                 read_only=read_only,
+                words_and_tags=bool(query and query.strip() and tags),
             ),
         )
 

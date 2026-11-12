@@ -61,6 +61,17 @@ def test_an_empty_search_may_ask_the_user_for_a_more_specific_clue() -> None:
     assert "補更具體的詞" in empty["hints"][-1] and "不邀請保存" in empty["hints"][-1]
 
 
+def test_empty_words_and_tags_search_says_to_retry_with_tags_only() -> None:
+    """W04 Q78: 「京都 小明」 plus tags京都＋小明 returned nothing because the bodies never contain
+    the words; that is not "no notes", so the closing line must not be given yet."""
+    both = _reply_hints({"total": 0, "hints": []}, read_only=False, words_and_tags=True)
+    assert "只用 tags" in both["hints"][-1] and "不邀請保存" not in " ".join(both["hints"])
+    plain = _reply_hints({"total": 0, "hints": []}, read_only=False, words_and_tags=False)
+    assert "只用 tags" not in " ".join(plain["hints"])
+    found = {"total": 2, "returned_count": 2, "content_count": 2, "hints": []}
+    assert _reply_hints(found, read_only=False, words_and_tags=True) is found
+
+
 def test_two_query_words_that_are_tags_point_to_a_tag_intersection(
     data_dir: Path, db: Database
 ) -> None:

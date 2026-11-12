@@ -129,6 +129,9 @@ SPECS: dict[str, Spec] = {
     "Q77": Spec("今年跟去年我去淺草寺的次數各是多少", facts("asakusa"), "set", "tags"),
     "Q78": Spec("我跟小明在京都做了什麼", facts("ming_kyoto"), "set", "tags"),
     "Q80": Spec("去年下半年我有什麼焦慮的紀錄", facts("anxiety"), "set", "tags"),
+    # Q78 asked another way; written after the tag-intersection hint, never used to tune it
+    "Q90": Spec("跟小明去京都的時候，我們都做了些什麼", facts("ming_kyoto"), "set", "tags"),
+    "Q91": Spec("我和小明在京都的紀錄有哪些", facts("ming_kyoto"), "set", "tags"),
     "Q08": Spec(
         "我對留學的看法怎麼變的", facts("study_a", "study_b", "study_c", "study_d"), "set", "core"
     ),

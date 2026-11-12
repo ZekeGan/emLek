@@ -150,7 +150,14 @@ def _slim_write(result: dict[str, Any], *, tags: list[str] | None = None) -> dic
     return slim
 
 
-_EMPTY_REPLY = "換詞或日期欄位仍沒有時，回覆只說沒找到並列查過的詞；不邀請保存、不建議補存。"
+_EMPTY_REPLY = (
+    "換詞或日期欄位仍沒有時，回覆只說沒找到並列查過的詞，可請使用者補更具體的詞、人名或日期範圍；"
+    "不邀請保存、不建議補存。"
+)
+_TAG_PAIR = (
+    "查詢詞對應到標籤「{a}」「{b}」；要找同時屬於兩者的記錄，"
+    "改用 tags 並 match=all，內文不一定含這些詞。"
+)
 _UNDATED_RETRY = (
     "有 {n} 筆沒有事件日期未列入；問某天做了或記了什麼，改用 date_field=created_at 再查，"
     "仍沒有才說沒找到。"
@@ -163,7 +170,25 @@ def _reply_hints(result: dict[str, Any], *, read_only: bool) -> dict[str, Any]:
     """Give the closing line the model should use where answers kept drifting (W07).
 
     An empty page that left out undated notes is not a final "not found": a day question then
-    needs the record date (D15 regression in the full-bank run), so point there instead."""
+    needs the record date (D15 regression in the full-bank run), so point there instead.
+
+    Two query words that are each a tag the caller can see (`matching_tags` only lists those)
+    usually mean "records with both": the words alone never meet in one note, the tags do."""
+    # `term_hits` is only present for an OR query or an empty multi-word one; an AND query that
+    # found notes with both words needs no nudge. Names pass the same filter as the opening text.
+    pair = (
+        [
+            m["name"]
+            for m in result.get("matching_tags") or []
+            if tagmod.INSTRUCTION_NAME.match(m["name"])
+            and not tagmod.is_instruction_like(m["name"])
+        ][:2]
+        if "term_hits" in result
+        else []
+    )
+    if len(pair) == 2:
+        hint = _TAG_PAIR.format(a=pair[0], b=pair[1])
+        result = {**result, "hints": [*result.get("hints", []), hint]}
     if result.get("next_cursor"):
         return result
     if result.get("total") == 0 and result.get("undated"):

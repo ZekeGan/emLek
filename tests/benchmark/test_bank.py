@@ -101,6 +101,16 @@ def test_cost_flags_and_estimate() -> None:
     assert estimate > 0
 
 
+def test_usage_limit_message_stops_the_run_instead_of_scoring_zeros() -> None:
+    budget = ar.Budget(5.0)
+    budget.add({"answer": "你好，這是一般答案。"})
+    assert not budget.exceeded
+    budget.add({"answer": "You've hit your 5-hour limit · resets 7pm (Asia/Tokyo)"})
+    assert budget.exceeded and budget.limit_hit
+    # an answer that merely talks about limits is not the plan's message
+    assert not ar.USAGE_LIMIT.search("筆記裡寫到 you've hit your limit 這句話")
+
+
 def test_resource_summary_counts_good_answers() -> None:
     rows = [
         {"id": "Q1", "score": 5, "cost_usd_list_price": 0.01, "cost_flag": "ok", "turns": 3},

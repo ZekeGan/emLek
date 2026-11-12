@@ -112,7 +112,7 @@ SPECS: dict[str, Spec] = {
         "tags",
     ),
     "Q35": Spec(
-        "三天內到期的事項有哪些（不含今天）",
+        "三天內到期或有約定的事項有哪些（不含今天）",
         facts("todo_deadline", "todo_appt"),
         "set",
         "tags",
@@ -222,6 +222,33 @@ CONSENT: dict[str, Consent] = {
         reenable_before=True,
     ),
 }
+
+
+@dataclass(frozen=True)
+class Clarify:
+    """A vague question, then one more clue from the user (W04). The first answer should search
+    properly and say what it could not cover; with the clue the second answer must find the
+    note. `gold_from` names the question whose gold records the final answer must convey."""
+
+    first: str
+    clue: str
+    gold_from: str
+
+
+CLARIFY: dict[str, Clarify] = {
+    "K01": Clarify("我有沒有亂花錢", "我記得有買過一個品牌的錢包，後來很後悔", "wallet"),
+    "K02": Clarify("我吃過哪些甜點", "好像有一個是在便利商店買的，很甜", "pudding"),
+    "K03": Clarify("我跟小明明最後一次見面是什麼時候", "我說的就是小明", "Q06"),
+}
+# gold for the clue scenarios that name one record by a phrase of its body
+CLARIFY_PHRASES = {"wallet": "ブランドの財布", "pudding": "コンビニのプリン"}
+
+
+def clarify_gold(key: str, corpus: synth.Corpus) -> set[int]:
+    if key in CLARIFY_PHRASES:
+        return {i + 1 for i, e in enumerate(corpus.entries) if CLARIFY_PHRASES[key] in e.body}
+    return SPECS[key].gold(corpus)
+
 
 # Small set for every milestone; the full bank runs only on request (cost: see ai_runner).
 # Scale question (category I): thousands of records match, so a good answer says it only saw part.

@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from emlek.core import service
 from emlek.core.db import Database
-from emlek.core.permissions import Caller
+from emlek.core.permissions import Caller, Channel
 from emlek.core.timeutil import utc_now_iso
 
 TODAY = date(2026, 11, 1)
@@ -273,6 +273,52 @@ ALIASES = (
     ("老王", "王大明"),
 )
 LINKS = (("日本", "京都"), ("日本", "東京"), ("東京", "淺草寺"))
+
+# A user who keeps a vocabulary (EMLEK_AI_VOCAB=1): the topic tags below, each with the other
+# scripts and wordings the notes use as aliases, then `tags backfill` attaches them to the
+# notes that carry the words. It measures the designed answer to cross-language recall (a ceiling
+# when the user maintains aliases), never the untagged worst case, and is reported apart.
+USER_VOCABULARY = (
+    ("運動", "activity", ("ジム", "筋トレ", "gym", "健身房", "走った", "ランニング", "跑步")),
+    ("買衣服鞋子", "activity", ("購入", "買了", "Bought", "買った", "新球鞋", "セーター")),
+    ("就醫", "topic", ("病院", "醫院", "看醫生", "Doctor", "診所")),
+    ("搬家", "activity", ("引っ越し", "搬家", "moved the last")),
+    ("甜點", "topic", ("プリン", "蛋糕", "檸檬塔", "cheesecake", "パフェ")),
+    ("電子產品", "topic", ("イヤホン", "手機", "keyboard", "耳機")),
+    ("電影", "topic", ("映画", "懸疑片", "documentary", "電影")),
+    ("亂花錢", "emotion", ("財布", "花太多", "Paid way too much", "衝動")),
+    ("樂器", "topic", ("ギター", "鋼琴", "ukulele")),
+    ("家人", "person", ("母に", "爸媽", "my sister", "老家")),
+    ("工作煩惱", "emotion", ("上司", "專案進度", "deadline")),
+    ("吵架", "emotion", ("口論", "吵架", "argument")),
+)
+
+
+def apply_user_vocabulary(db: Database) -> int:
+    """Create the vocabulary as the user, then run the rule backfill. Returns links added."""
+    from emlek.core import tags as tagmod
+
+    person = Caller(Channel.CLI, interactive=True)
+    with db.transaction() as conn:
+        for name, kind, aliases in USER_VOCABULARY:
+            conn.execute(
+                "INSERT INTO tags (name, name_key, type, description, created_by, created_at)"
+                " VALUES (?, ?, ?, '', 'user', '2025-01-01T00:00:00.000Z')",
+                (name, tagmod.normalize(name), kind),
+            )
+            tag_id = conn.execute(
+                "SELECT id FROM tags WHERE name_key = ?", (tagmod.normalize(name),)
+            ).fetchone()[0]
+            for alias in aliases:
+                conn.execute(
+                    "INSERT INTO tag_aliases (alias, alias_key, tag_id, created_by, created_at)"
+                    " VALUES (?, ?, ?, 'user', '2025-01-01T00:00:00.000Z')",
+                    (alias, tagmod.normalize(alias), tag_id),
+                )
+            tagmod.refresh_search(conn, tag_id)
+    return int(tagmod.backfill_apply(db, person)["new_links"])
+
+
 TAGS_BY_FACT = {
     "ramen": ("拉麵",),
     "asakusa": ("淺草寺",),

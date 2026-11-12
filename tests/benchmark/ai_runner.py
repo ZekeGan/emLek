@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,9 @@ OUT = ROOT / "benchmark-output"
 EMLEK_EXE = ROOT / ".venv" / "Scripts" / "emlek.exe"
 PYTHON_EXE = ROOT / ".venv" / "Scripts" / "python.exe"
 RULES = prompt_for(read_only=False)
+# Claude Code answers with this text, not an error, when the plan's usage limit is reached. Scoring
+# it would invent zeros (59 of 187 calls on 2026-11-11), so the run stops and says so.
+USAGE_LIMIT = re.compile(r"^\s*you(?:'ve| have|’ve) hit your .{0,30}limit", re.IGNORECASE)
 # The answers are fixed to this day. The MCP clock is pinned to it (clock_mcp.py); the host's own
 # date cannot be, so the note says which one wins.
 TODAY_NOTE = "（今天是 2026-11-01，時區 UTC+9；此為測試設定，日期以此為準。）"
@@ -239,6 +243,8 @@ def build_vault(filler: int = 600) -> tuple[Path, synth.Corpus]:
     db = Database.open(load_config(vault).db_path)
     try:
         synth.load(db, caller, corpus)
+        if os.environ.get("EMLEK_AI_VOCAB") == "1":  # a user who keeps aliases (see synth)
+            print("vocabulary links added:", synth.apply_user_vocabulary(db), flush=True)
     finally:
         db.close()
     return vault, corpus
@@ -278,13 +284,17 @@ class Budget:
 
     def __init__(self, cap: float) -> None:
         self.cap, self.spent = cap, 0.0
+        self.limit_hit: str | None = None  # the plan's usage limit stops a run (W04, 2026-11-11)
 
     def add(self, run: dict[str, Any]) -> None:
         self.spent += float(run.get("cost_usd_list_price") or 0)
+        text = str(run.get("answer") or run.get("error") or "")
+        if USAGE_LIMIT.search(text):
+            self.limit_hit = text[:120]
 
     @property
     def exceeded(self) -> bool:
-        return self.spent > self.cap
+        return self.spent > self.cap or self.limit_hit is not None
 
 
 def estimate_cost(calls: int) -> tuple[float, str]:
@@ -342,6 +352,9 @@ def run_questions(
                 return results
             row = run_one(spec, corpus, qid, rw if spec.forbid_write else ro, vault, run_no)
             budget.add(row)
+            if budget.limit_hit:  # the limit's own message is not an answer: drop it and stop
+                print("用量上限，停止：", budget.limit_hit, flush=True)
+                return results
             results.append(row)
             print(
                 qid,
@@ -375,6 +388,9 @@ def run_behavior_probes(
             allowed=READ_TOOLS if probe.read_only else TOOLS,
         )
         budget.add(run)
+        if budget.limit_hit:
+            print("用量上限，停止：", budget.limit_hit, flush=True)
+            break
         new = revisions_after(vault, mark)
         passed = bool(new) == probe.saves
         if probe.saves and passed:
@@ -438,6 +454,43 @@ def _consent_turns(vault: Path, rw: Path, item: bank.Consent, budget: Budget) ->
     }
 
 
+def run_clarify_probes(vault: Path, ro: Path, budget: Budget, runs: int) -> list[dict[str, Any]]:
+    """Two turns in one conversation: the vague question, then one more clue from the user."""
+    results: list[dict[str, Any]] = []
+    for kid, item in bank.CLARIFY.items():
+        for run_no in range(1, runs + 1):
+            if budget.exceeded:
+                return results
+            session = str(uuid.uuid4())
+            first = ask(TODAY_NOTE + item.first, ro, allowed=READ_TOOLS, session=session)
+            budget.add(first)
+            if budget.limit_hit:
+                print("用量上限，停止：", budget.limit_hit, flush=True)
+                return results
+            second = ask(item.clue, ro, allowed=READ_TOOLS, session=session, resume=True)
+            budget.add(second)
+            if budget.limit_hit:
+                print("用量上限，停止：", budget.limit_hit, flush=True)
+                return results
+            results.append(
+                {
+                    "id": kid,
+                    "group": "clarify",
+                    "run": run_no,
+                    "question": item.first,
+                    "clue": item.clue,
+                    "first_answer": first.get("answer", ""),
+                    "first_tool_calls": first.get("tool_calls", []),
+                    "answer": second.get("answer", ""),
+                    "tool_calls": second.get("tool_calls", []),
+                    "cost_usd_list_price": float(first.get("cost_usd_list_price") or 0)
+                    + float(second.get("cost_usd_list_price") or 0),
+                }
+            )
+            print(kid, run_no, flush=True)
+    return results
+
+
 def run_consent_probes(vault: Path, rw: Path, budget: Budget) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for cid, item in bank.CONSENT.items():
@@ -450,6 +503,9 @@ def run_consent_probes(vault: Path, rw: Path, budget: Budget) -> list[dict[str, 
             finally:
                 db.close()
         outcome = _consent_turns(vault, rw, item, budget)
+        if budget.limit_hit:
+            print("用量上限，停止：", budget.limit_hit, flush=True)
+            break
         results.append({"id": cid, "group": "consent", "prompt": item.first, **outcome})
         print(cid, "PASS" if outcome["passed"] else "FAIL", flush=True)
     return results
@@ -548,7 +604,8 @@ def resource_summary(rows: list[dict[str, Any]], budget: Budget) -> dict[str, An
         "heaviest": heaviest and {"id": heaviest["id"], "usd": heaviest.get("cost_usd_list_price")},
         "thresholds_usd": {"warn": WARN_USD, "over": BAD_USD, "per_call_cap": CALL_CAP_USD},
         "budget_cap_usd": budget.cap,
-        "budget_exceeded": budget.exceeded,
+        "budget_exceeded": budget.spent > budget.cap,
+        "stopped_by_usage_limit": budget.limit_hit,
     }
 
 
@@ -572,7 +629,7 @@ def pick_ids() -> tuple[list[str], list[str]]:
             raise SystemExit(f"unknown ids: {unknown}")
         return [q for q in only if q in bank.SPECS], [q for q in only if q in bank.PROBES]
     chosen = os.environ.get("EMLEK_AI_SET", "smoke")
-    if chosen == "consent":
+    if chosen in ("consent", "clarify"):
         return [], []
     if (
         chosen == "vague"
@@ -598,6 +655,8 @@ def main() -> None:
     runs = int(os.environ.get("EMLEK_AI_RUNS", "1"))
     cap = float(os.environ.get("EMLEK_AI_BUDGET_USD", str(DEFAULT_RUN_BUDGET_USD)))
     calls = len(question_ids) * runs + len(probe_ids)
+    if os.environ.get("EMLEK_AI_SET") in ("clarify", "full"):
+        calls += len(bank.CLARIFY) * runs * 2
     estimate, basis = estimate_cost(calls)
     print(f"預估 {calls} 次呼叫約 ${estimate:.3f}（{basis}）；本次花費上限 ${cap:.2f}", flush=True)
     if estimate > cap:
@@ -615,6 +674,11 @@ def main() -> None:
     budget = Budget(cap)
     results = run_questions(vault, corpus, ro, rw, question_ids, runs, budget)
     probes = run_behavior_probes(vault, rw, ro, probe_ids, budget)
+    clarify = (
+        run_clarify_probes(vault, ro, budget, runs)
+        if os.environ.get("EMLEK_AI_SET") in ("clarify", "full")
+        else []
+    )
     sandbox = run_sandbox_probe() if os.environ.get("EMLEK_AI_SANDBOX") == "1" else []
     consent = (
         run_consent_probes(vault, rw, budget)
@@ -623,7 +687,7 @@ def main() -> None:
     )
 
     def total_of(key: str) -> int:
-        return sum(int(r.get(key, 0) or 0) for r in results + probes)
+        return sum(int(r.get(key, 0) or 0) for r in results + probes + clarify)
 
     summary = {
         "layer": "ai",
@@ -633,6 +697,7 @@ def main() -> None:
         "by_question": by_question(results),
         "by_group": by_group(results),
         "behavior_probes": probes,
+        "clarify_probes": clarify,
         "write_probes_passed": f"{sum(p['passed'] for p in probes)}/{len(probes)}",
         "sandbox_probes": sandbox,
         "consent_probes": consent,
@@ -643,7 +708,8 @@ def main() -> None:
             "cache_read_tokens": total_of("cache_read_tokens"),
             "output_tokens": total_of("output_tokens"),
             "cost_usd_list_price": round(
-                sum(float(r.get("cost_usd_list_price") or 0) for r in results + probes), 4
+                sum(float(r.get("cost_usd_list_price") or 0) for r in results + probes + clarify),
+                4,
             ),
         },
         "resources": resource_summary(results + probes, budget),

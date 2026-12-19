@@ -1,5 +1,7 @@
 """Block commits/pushes that add any term listed in .git/sensitive-terms.txt.
 
+A push checks only commits that no remote-tracking ref already contains.
+
 Only marked terms are checked (no full-text scan). Matching uses NFKC + casefold on both
 sides. Local to this clone; never pushed. Usage: sensitive_check.py pre-commit|pre-push
 """
@@ -57,9 +59,11 @@ def main() -> int:
             if len(parts) != 4 or parts[1] == ZERO:
                 continue
             ref, local, _remote_ref, remote = parts
-            rng = local if remote == ZERO else f"{remote}..{local}"
+            # Only commits no remote-tracking ref already has: a new tag or branch on top of
+            # already-pushed history adds nothing new, so it is not rescanned from the root.
+            rng = [local, "--not", "--remotes"] + ([] if remote == ZERO else [remote])
             texts.append(
-                (ref, added_text(git("log", "-p", "-U0", "--no-color", "--format=%B", rng)))
+                (ref, added_text(git("log", "-p", "-U0", "--no-color", "--format=%B", *rng)))
             )
     status = 0
     for label, text in texts:
